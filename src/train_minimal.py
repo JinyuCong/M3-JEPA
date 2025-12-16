@@ -1,0 +1,112 @@
+import os
+import json
+import random
+from dataclasses import dataclass
+from typing import Dict, Any
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader
+from transformers import AutoTokenizer
+
+# 你项目里已有的初始化函数
+from models.m3_jepa import init_m3jepa
+from src.datasets.coco import CocoDataset
+from models.model_paths import lm_model_path, vm_model_path
+
+
+@dataclass
+class TrainConfig:
+    imag_encoder_name: str
+    text_encoder_name: str
+    batch_size: int = 8
+    num_workers: int = 24
+    lr: float = 1e-4
+    weight_decay: float = 0.01
+    epochs: int = 1
+    log_every: int = 10
+    device: str = "cuda"
+    # MoE / predictor
+    num_experts: int = 12
+    k: int = 4
+    drop: float = 0.1
+    predictor_type: str = "moe_mlp"      # 你项目里 init_m3jepa 支持的那个
+    hidden_size: int = 256
+
+
+def main():
+    cfg = TrainConfig(
+        imag_encoder_name="dinov2-large",
+        text_encoder_name="llama-3-8b",
+    )
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    dataset = CocoDataset(
+        tokenizer_name=lm_model_path[cfg.text_encoder_name],
+        max_length=64
+    )
+
+    dataloader = DataLoader(
+        dataset,
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        num_workers=cfg.num_workers,
+        pin_memory=True
+    )
+
+    model = init_m3jepa(
+        cfg.imag_encoder_name,
+        cfg.text_encoder_name,
+        cfg.num_experts,
+        cfg.hidden_size,
+        cfg.k,
+        cfg.drop,
+    ).to(device)
+
+    model.train()
+
+    opt = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=cfg.lr,
+        weight_decay=cfg.weight_decay
+    )
+
+    tasks = ["image2text", "text2image"]
+
+    global_step = 0
+    for epoch in range(cfg.epochs):
+        for image_tensors, input_ids, attention_mask in dataloader:
+            image_tensors = image_tensors.to(device)
+            input_ids = input_ids.to(device)
+            attention_mask = attention_mask.to(device)
+
+            task = tasks[global_step % 2]
+
+            opt.zero_grad()
+
+            out = model(
+                text_input_ids=input_ids,
+                text_attention_mask=attention_mask,
+                image_pixel_values=image_tensors,
+                task=task
+            )
+
+            loss = out[0] if isinstance(out, (tuple, list)) else out
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            opt.step()
+
+            if global_step % cfg.log_every == 0:
+                print(f"epoch={epoch} step={global_step} task={task} loss={loss.item():.4f}")
+
+            global_step += 1
+
+            torch.save({"model": model.state_dict()}, "m3jepa_minimal.pth")
+
+            print("Saved: m3jepa_minimal.pth")
+
+
+if __name__ == '__main__':
+    main()
