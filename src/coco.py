@@ -38,7 +38,7 @@ class CocoDataset(Dataset):
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
         full_data = load_dataset("ChristophSchuhmann/MS_COCO_2017_URL_TEXT")['train']
-        # 先 shuffle，再用 offset 跳过训练集，保证训练/评估不重叠
+        # Shuffle first, then skip train samples via offset to avoid train/eval overlap
         full_data = full_data.shuffle(seed=42)
         if sample_size is not None:
             full_data = full_data.select(range(offset, offset + sample_size))
@@ -51,7 +51,7 @@ class CocoDataset(Dataset):
         data_text = self.data[idx]["TEXT"]
 
         image_tensor = self._load_image(data_url)
-        # 网络失败时返回全零占位，训练/评估时影响很小
+        # On network failure, return zero tensor as placeholder
         if image_tensor is None:
             image_tensor = torch.zeros(3, 224, 224)
 
@@ -73,7 +73,7 @@ class CocoDataset(Dataset):
         return len(self.data)
 
     def _load_image(self, url: str):
-        # 用 URL 的 md5 作为文件名，避免重复下载
+        # Use MD5 of URL as filename to avoid duplicate downloads
         cache_path = os.path.join(
             self.cache_dir,
             hashlib.md5(url.encode()).hexdigest() + ".jpg"
@@ -84,7 +84,7 @@ class CocoDataset(Dataset):
                 image = Image.open(cache_path).convert("RGB")
                 return IMAGE_TRANSFORM(image)
             except Exception:
-                os.remove(cache_path)  # 缓存文件损坏，删掉重新下载
+                os.remove(cache_path)  # Corrupted cache file, remove and re-download
 
         try:
             response = requests.get(url, timeout=15)

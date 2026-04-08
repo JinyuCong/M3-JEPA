@@ -53,19 +53,19 @@ class MoE_predictor(nn.Module):
                 nn.Dropout(dropout)
             ) for _ in range(num_experts)
         ])
-        self.gate = nn.Linear(hidden_size, num_experts)  # 投票决定最终哪个expert胜出
+        self.gate = nn.Linear(hidden_size, num_experts)  # gating network to select top-k experts
 
         # Task-specific embeddings
         self.image_embed = nn.Linear(image_dim, hidden_size, bias=True)
         self.text_embed = nn.Linear(text_dim, hidden_size, bias=True)
 
         # L2 prediction heads
-        # l2 将 hidden_size 投影到 input_dim
+        # L2 heads: project hidden_size back to input_dim
         self.text_to_image = nn.Linear(hidden_size, image_dim, bias=True)
         self.image_to_text = nn.Linear(hidden_size, text_dim, bias=True)
 
         # Contrastive learning heads
-        # cl 将 hidden_size 投影到 hidden_size
+        # CL heads: project hidden_size to hidden_size
         self.cl_text_to_image = nn.Linear(hidden_size, hidden_size, bias=True)
         self.cl_image_to_text = nn.Linear(hidden_size, hidden_size, bias=True)
 
@@ -114,10 +114,10 @@ class MoE_predictor(nn.Module):
         x = F.gelu(self._apply_task_embedding(x, task))  # (B, S, H)
 
         # Expand task embeddings
-        l2_task_emb = self.l2_task_embedding.expand(x.shape[0], x.shape[1], -1)  # 将e_m扩展到和x一个形状 (B, S, H)
+        l2_task_emb = self.l2_task_embedding.expand(x.shape[0], x.shape[1], -1)  # expand e_m to match x shape (B, S, H)
         cl_task_emb = self.cl_task_embedding.expand(x.shape[0], x.shape[1], -1)
 
-        # 两个task的输入
+        # Separate inputs for L2 and contrastive learning paths
         l2_input = x + l2_task_emb
         cl_input = x + cl_task_emb  # (B, S, H)
 
@@ -143,20 +143,20 @@ class MoE_predictor(nn.Module):
         Returns:
             torch.Tensor: Combined output from selected experts.
         """
-        gate_output = self.gate(x)  # 将(B, S, H)投影到(B, S, num_experts)
-        # 选出gate的前k个 -> (B, S, k), topk_values: topk对应权重，topk_indices: topk对应index
+        gate_output = self.gate(x)  # project (B, S, H) to (B, S, num_experts)
+        # Select top-k experts: topk_values are weights, topk_indices are expert indices
         topk_values, topk_indices = torch.topk(F.softmax(gate_output, dim=-1), self.k, dim=-1)
         
         # Compute expert outputs
-        # 计算所有12个experts的输出 (B, S, num_experts, H)
+        # Compute outputs of all experts: (B, S, num_experts, H)
         expert_outputs = torch.stack([expert(x) for expert in self.experts], dim=2)
 
         # Select top-k experts
         batch_size, seq_len, _ = x.size()
-        # 将topk_indices广播到 (B, S, k, H)
+        # Expand topk_indices to (B, S, k, H) for gathering
         topk_indices = topk_indices.unsqueeze(-1).expand(batch_size, seq_len, self.k, expert_outputs.size(-1))
         
-        # 选出选中的top-k experts的输出
+        # Gather outputs of selected top-k experts
         selected_experts = torch.gather(expert_outputs, 2, topk_indices)  # (B, S, k, H)
 
         # Combine weighted expert outputs
@@ -201,7 +201,7 @@ class MoE_predictor(nn.Module):
             ValueError: If task is invalid.
         """
         if task == 'text2image':
-            return self.text_to_image(l2_output), self.cl_text_to_image(cl_output)  # (B, S, D) -> (B, S, H)
+            return self.text_to_image(l2_output), self.cl_text_to_image(cl_output)
         elif task == 'image2text':
             return self.image_to_text(l2_output), self.cl_image_to_text(cl_output)
         else:

@@ -64,7 +64,7 @@ class M3Jepa(nn.Module):
         text_dim = self.text_model.config.hidden_size
         logger.info(f"Image model dim: {image_dim}, Text model dim: {text_dim}")
 
-        # Modality embeddings 模态embedding e_m
+        # Modality embeddings e_m
         self.image_to_text_embedding = nn.Parameter(torch.empty(1, 1, image_dim))
         self.text_to_image_embedding = nn.Parameter(torch.empty(1, 1, text_dim))
 
@@ -262,13 +262,13 @@ class M3Jepa(nn.Module):
             raise ValueError(f"Invalid task: {task}. Expected 'text2image' or 'image2text'.")
 
         # Encode text and image
-        text_embedding = self.text_model(input_ids=text_input_ids, attention_mask=text_attention_mask)
-        text_embedding = torch.mean(torch.stack(text_embedding.hidden_states[-2:]), dim=0).float()
+        text_embedding = self.text_model(input_ids=text_input_ids, attention_mask=text_attention_mask)  # (B, S_text, D_text)
+        text_embedding = torch.mean(torch.stack(text_embedding.hidden_states[-2:]), dim=0).float()  # average last 2 hidden states: (B, S, D)
 
         image_embedding = self.image_model(pixel_values=image_pixel_values)
-        image_embedding = torch.mean(torch.stack(image_embedding.hidden_states[-2:]), dim=0).float()
+        image_embedding = torch.mean(torch.stack(image_embedding.hidden_states[-2:]), dim=0).float()  # (B, S_img, D_img)
 
-        return self.task_map[task](text_embedding, image_embedding)
+        return self.task_map[task](text_embedding, image_embedding)  # dispatch to _text2image_forward or _image2text_forward
 
     def _text2image_forward(
         self,
@@ -288,12 +288,12 @@ class M3Jepa(nn.Module):
         t2i_embedding = self.text_to_image_embedding.expand(text_embedding.shape[0], text_embedding.shape[1], -1)  # (batch_size, seq_len, text_emb_dim)
         text_embedding = text_embedding + t2i_embedding  # (batch_size, seq_len, text_emb_dim)
 
-        pred_image_emb, cl_text_emb = self.predictor(text_embedding, 'text2image')  # pred_image_emb: (batch_size, image_emb_dim), cl_text_emb: (batch_size, hidden_size)
-        pred_image_emb = pred_image_emb.mean(dim=1)
-        l2_image_emb = image_embedding.mean(dim=1)  # l2_image_emb: (batch_size, image_emb_dim)
+        pred_image_emb, cl_text_emb = self.predictor(text_embedding, 'text2image')  # pred_image_emb: (B, S, D_img), cl_text_emb: (B, S, H)
+        pred_image_emb = pred_image_emb.mean(dim=1)  # (B, D_img)
+        l2_image_emb = image_embedding.mean(dim=1)   # (B, D_img)
 
-        cl_text_emb = cl_text_emb.mean(dim=1)
-        cl_image_emb = self.cl_image_emb(image_embedding).mean(dim=1)  # cl_image_emb: (batch_size, hidden_size)
+        cl_text_emb = cl_text_emb.mean(dim=1)  # (B, H)
+        cl_image_emb = self.cl_image_emb(image_embedding).mean(dim=1)  # cl_image_emb: (B, H)
 
         loss = self._compute_loss(pred_image_emb, l2_image_emb, cl_text_emb, cl_image_emb)
         return self.task_weights['text2image'] * loss, pred_image_emb, l2_image_emb, cl_text_emb, cl_image_emb
