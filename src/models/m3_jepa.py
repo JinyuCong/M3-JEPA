@@ -20,9 +20,9 @@ import torch
 import torch.nn as nn
 from transformers import AutoModel, AutoModelForCausalLM
 
-from src.models import model_paths
-from src.models.MMoE import create_mmoe_predictor
-from src.loss_function import loss_fn_1, symmetric_contrastive_loss
+from models import model_paths
+from models.MMoE import create_mmoe_predictor
+from loss_function import loss_fn_1, symmetric_contrastive_loss
 from peft import get_peft_model, LoraConfig
 
 # Configure logging
@@ -114,9 +114,10 @@ class M3Jepa(nn.Module):
         """
         model = AutoModel.from_pretrained(
             model_paths.vm_model_path[image_encoder_name],
-            output_hidden_states=True
+            output_hidden_states=True,
+            torch_dtype=torch.float16,
         )
-        model.config.gradient_checkpointing = True
+        model.gradient_checkpointing_enable()
         model = self._apply_lora_to_vm_layers(model)
         for name, param in model.named_parameters():
             if 'lora' not in name:
@@ -134,10 +135,10 @@ class M3Jepa(nn.Module):
         """
         model = AutoModelForCausalLM.from_pretrained(
             model_paths.lm_model_path[text_encoder_name],
-            output_hidden_states=True
+            output_hidden_states=True,
+            torch_dtype=torch.float16,
         )
-        model.config.use_flash_attention_2 = True
-        model.config.gradient_checkpointing = True
+        model.gradient_checkpointing_enable()
         model = self._apply_lora_to_lm_layers(model)
         for name, param in model.named_parameters():
             if 'lora' not in name:
@@ -262,10 +263,10 @@ class M3Jepa(nn.Module):
 
         # Encode text and image
         text_embedding = self.text_model(input_ids=text_input_ids, attention_mask=text_attention_mask)
-        text_embedding = torch.mean(torch.stack(text_embedding.hidden_states[-2:]), dim=0)
+        text_embedding = torch.mean(torch.stack(text_embedding.hidden_states[-2:]), dim=0).float()
 
         image_embedding = self.image_model(pixel_values=image_pixel_values)
-        image_embedding = torch.mean(torch.stack(image_embedding.hidden_states[-2:]), dim=0)
+        image_embedding = torch.mean(torch.stack(image_embedding.hidden_states[-2:]), dim=0).float()
 
         return self.task_map[task](text_embedding, image_embedding)
 

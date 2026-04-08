@@ -60,12 +60,12 @@ class MoE_predictor(nn.Module):
         self.text_embed = nn.Linear(text_dim, hidden_size, bias=True)
 
         # L2 prediction heads
-        # l2将hidden_size投影到input_dim
+        # l2 将 hidden_size 投影到 input_dim
         self.text_to_image = nn.Linear(hidden_size, image_dim, bias=True)
         self.image_to_text = nn.Linear(hidden_size, text_dim, bias=True)
 
         # Contrastive learning heads
-        # cl将hidden_size投影到hidden_size
+        # cl 将 hidden_size 投影到 hidden_size
         self.cl_text_to_image = nn.Linear(hidden_size, hidden_size, bias=True)
         self.cl_image_to_text = nn.Linear(hidden_size, hidden_size, bias=True)
 
@@ -110,28 +110,28 @@ class MoE_predictor(nn.Module):
         Raises:
             ValueError: If task is not 'text2image' or 'image2text'.
         """
-        # Apply task-specific embedding
-        x = F.gelu(self._apply_task_embedding(x, task))  # (batch_size, seq_len, hidden_size)
+        # Apply task-specific embedding (B, S, D) -> (B, S, H)
+        x = F.gelu(self._apply_task_embedding(x, task))  # (B, S, H)
 
         # Expand task embeddings
-        l2_task_emb = self.l2_task_embedding.expand(x.shape[0], x.shape[1], -1)  # 将e_m扩展到和x一个形状
+        l2_task_emb = self.l2_task_embedding.expand(x.shape[0], x.shape[1], -1)  # 将e_m扩展到和x一个形状 (B, S, H)
         cl_task_emb = self.cl_task_embedding.expand(x.shape[0], x.shape[1], -1)
 
         # 两个task的输入
         l2_input = x + l2_task_emb
-        cl_input = x + cl_task_emb  # (batch_size, seq_len, hidden_size)
+        cl_input = x + cl_task_emb  # (B, S, H)
 
         # Process through MoE and normalization
         l2_output = self._forward_moe(l2_input)
         l2_output = self.l2_norm(l2_output)
-        l2_output = F.gelu(l2_output) + l2_input
+        l2_output = F.gelu(l2_output) + l2_input  # (B, S, H)
 
         cl_output = self._forward_moe(cl_input)
         cl_output = self.cl_norm(cl_output)
-        cl_output = F.gelu(cl_output) + cl_input
+        cl_output = F.gelu(cl_output) + cl_input  # (B, S, H)
 
         # Apply task-specific output heads
-        l2_result, cl_result = self._apply_task_output(l2_output, cl_output, task)
+        l2_result, cl_result = self._apply_task_output(l2_output, cl_output, task)  # (B, S, D)
         return l2_result, cl_result
 
     def _forward_moe(self, x: torch.Tensor) -> torch.Tensor:
@@ -143,10 +143,10 @@ class MoE_predictor(nn.Module):
         Returns:
             torch.Tensor: Combined output from selected experts.
         """
-        gate_output = self.gate(x)  # 将(batch_size, seq_len, hidden_size)投影到(batch_size, seq_len, num_experts)
-        # 选出gate的前k个 -> (batch_size, seq_len, k), topk_values: topk对应权重，topk_indices: topk对应index
+        gate_output = self.gate(x)  # 将(B, S, H)投影到(B, S, num_experts)
+        # 选出gate的前k个 -> (B, S, k), topk_values: topk对应权重，topk_indices: topk对应index
         topk_values, topk_indices = torch.topk(F.softmax(gate_output, dim=-1), self.k, dim=-1)
-
+        
         # Compute expert outputs
         # 计算所有12个experts的输出 (B, S, num_experts, H)
         expert_outputs = torch.stack([expert(x) for expert in self.experts], dim=2)
@@ -155,8 +155,9 @@ class MoE_predictor(nn.Module):
         batch_size, seq_len, _ = x.size()
         # 将topk_indices广播到 (B, S, k, H)
         topk_indices = topk_indices.unsqueeze(-1).expand(batch_size, seq_len, self.k, expert_outputs.size(-1))
+        
         # 选出选中的top-k experts的输出
-        selected_experts = torch.gather(expert_outputs, 2, topk_indices)
+        selected_experts = torch.gather(expert_outputs, 2, topk_indices)  # (B, S, k, H)
 
         # Combine weighted expert outputs
         weighted_output = selected_experts * topk_values.unsqueeze(-1).expand_as(selected_experts)
@@ -200,7 +201,7 @@ class MoE_predictor(nn.Module):
             ValueError: If task is invalid.
         """
         if task == 'text2image':
-            return self.text_to_image(l2_output), self.cl_text_to_image(cl_output)
+            return self.text_to_image(l2_output), self.cl_text_to_image(cl_output)  # (B, S, D) -> (B, S, H)
         elif task == 'image2text':
             return self.image_to_text(l2_output), self.cl_image_to_text(cl_output)
         else:
@@ -247,4 +248,4 @@ if __name__ == "__main__":
     l2_result, cl_result = moe_predictor(test_x, "image2text")
     # l2_result: torch.Size([1, 64, 128]) (B, S, D)
     # cl_result: torch.Size([1, 64, 256]) (B, S, H)
-    print(l2_result.shape, cl_result.shape)
+    # print(l2_result.shape, cl_result.shape)
